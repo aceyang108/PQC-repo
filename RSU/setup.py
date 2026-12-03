@@ -35,9 +35,8 @@ def fetch_ca_keys(ca_ip=CA_IP, ca_port=CA_PORT):
         clientSocket = socket(AF_INET, SOCK_STREAM)
         clientSocket.settimeout(5)
         clientSocket.connect((ca_ip, ca_port))
-        # 發送 RSU 識別碼 0x67
         clientSocket.sendall(struct.pack('!B', 0x67))
-        # 接收標頭：ECC公鑰長度 (1 byte) | PQC公鑰長度 (2 bytes)
+        # ECC 公鑰長度 (1B) + PQC 公鑰長度 (2B)
         reply_header = recv_all(clientSocket, 3)
         if not reply_header:
             clientSocket.close()
@@ -70,11 +69,7 @@ def fetch_ca_keys(ca_ip=CA_IP, ca_port=CA_PORT):
             return False
 
 def provision_rsu_keys(rsu_ids=(1, 2, 3, 4)):
-    """
-    【安全修正 F-6】為每個路口 RSU 產生 ECDSA 金鑰，並由 CA 簽發 RSU 憑證，用於簽署下行 SSM。
-    RSU 由道路主管機關佈建，視同在受控環境配發 (直接呼叫本地 CA 簽發，不經公開網路)。
-    輸出：RSU/keys/rsu_<id>_ecc_priv.key、RSU/keys/rsu_<id>_cert.json
-    """
+    """產生各路口 RSU 的 ECDSA 金鑰與 CA 憑證 (簽 SSM 用)"""
     import base64, json
     from ecdsa import SigningKey, NIST256p
     from CA.enroll import issue_rsu_certificate
@@ -84,7 +79,7 @@ def provision_rsu_keys(rsu_ids=(1, 2, 3, 4)):
     os.makedirs("RSU/keys", exist_ok=True)
     for rsu_id in rsu_ids:
         sk = SigningKey.generate(curve=NIST256p)
-        pub = sk.get_verifying_key().to_string()          # 64B 未壓縮 (x‖y)
+        pub = sk.get_verifying_key().to_string()
         cert = {"rsu_id": rsu_id,
                 "pub": base64.b64encode(pub).decode("ascii"),
                 "ca_sig": base64.b64encode(issue_rsu_certificate(rsu_id, pub)).decode("ascii")}

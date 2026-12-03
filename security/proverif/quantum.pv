@@ -1,6 +1,4 @@
-(* 情境 3：量子攻擊者 × 現行設計
-   攻擊者以 Shor 演算法自公開的 Q_CA 求得 CA ECC 根私鑰 d_CA (進而可推得任何 ECC / ECQV 私鑰)；
-   ML-DSA-44 維持安全 (pskA 不洩漏)。其餘與 classical.pv 相同 (不驗證的 CA 註冊、明文 SSM)。 *)
+(* 量子攻擊者，ECC 根私鑰外洩 - 修正前 *)
 
 free skCA: skey [private].
 free idA: bitstring.
@@ -63,7 +61,7 @@ let CorruptVehicle =
 process
   let qca = eccpk(skCA) in
   out(c, qca);
-  out(c, skCA);                                   (* Shor：ECC 根私鑰被破解 *)
+  out(c, skCA); (* 假設 ECC 根私鑰被破解 *)
   let pkA = ppk(pskA) in
   let skA = ecqvSK(skCA, idA, h(pkA), puA) in
   event EmergencyEnrolled(idA);

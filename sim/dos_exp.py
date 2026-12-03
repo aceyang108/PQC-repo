@@ -1,35 +1,4 @@
-"""
-抗阻斷攻擊實驗 (DDoS / 記憶體耗竭)：「傳統收齊才驗」vs「Early-Drop + 100 槽 LRU + 純記憶體暫存」
-
-比較三種 RSU 重組策略 (後兩者呼叫專案原始程式碼 RSU.main.process_fragment，真實密碼學運算)：
-  baseline  傳統收齊才驗：分片依 (msg_id, 來源) 暫存，同序號後到覆蓋先到，不檢查 F1 雜湊承諾、不設會話上限，
-            收齊後才做完整雙簽驗證；逾時 (--baseline-timeout，預設 1s) 才釋放。
-  ed_v1     Early-Drop + 100 槽 LRU (本次修正前的策略)：滿槽淘汰最早建立的會話、F1 前每序號只留 1 片、
-            所有分片計入來源 IP 限流、每收一包就掃描逾時。
-  ed_v2     Early-Drop + 100 槽 LRU (修正後)：優先淘汰未認證會話、F1 前每序號留 3 個候選 (保留最先到者)、
-            只有 F1 計入來源 IP 限流、逾時掃描最多每 5ms 一次。
-三者皆只在記憶體 (RAM) 暫存，不寫磁碟；差別在於暫存是否有上限、偽造分片能否進入暫存。
-
-攻擊情境 (合法車輛 AMB-217 每秒送 1 則 Full 封包，模式 none，通道無掉包，共 --messages 則)：
-  flood_big    記憶體耗竭洪水：攻擊者以隨機偽造來源 IP 狂送 1396B 的假 F2 (每片開一個新會話)
-  flood_small  會話槽耗竭洪水：同上，但每片只有 8B (同樣頻寬下可開更多會話，用來擠掉合法會話)
-  inject       分片注入：攻擊者冒用救護車來源位址，在每個合法後續分片之後補送 k 片同序號的偽造分片
-  inject_f1loss 同上，且主 F1 掉包、車輛靠 DUP 尾端備用 F1 (後續分片先於 F1 抵達，需在 F1 前暫存)
-  ip_spoof     來源 IP 限流濫用：攻擊者以救護車的 IP 每秒送 R 個垃圾後續分片 (8B)，耗盡該 IP 的限流額度
-  ip_spoof_f1  同上，但送的是偽造 F1 (600B，驗簽必失敗)；IP 限流無法分辨真偽，為殘餘風險
-
-時鐘：RSU 讀到的 time.time() 為虛擬時鐘 (依封包抵達時間推進)，逾時與 150ms 時效判斷可重現；
-     CPU 耗時另以 perf_counter 量測處理每個封包的實際時間。
-
-輸出 (預設 sim/results/ 底下下一個未使用的編號資料夾)：
-  dos_summary.csv        每組 (情境, 攻擊強度, 策略) 的結果
-  fig_dos_flood.png/.svg 洪水攻擊：暫存記憶體峰值與合法訊息放行率
-  fig_dos_inject.png/.svg 分片注入 / IP 限流濫用：合法訊息放行率與浪費的完整驗證次數
-  params.json
-
-用法 (於專案根目錄)：
-  python3 -m sim.dos_exp
-"""
+"""抗 DoS 攻擊模擬實驗"""
 import argparse, contextlib, csv, json, os, random, struct, sys, time
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
@@ -37,10 +6,10 @@ from concurrent.futures import ProcessPoolExecutor
 import pki
 from sim.trip_sim import VirtualClock, CaptureSock, SIM_EPOCH, _next_run_dir, _git_commit, LINK_OVERHEAD
 
-OBU_ID   = "AMB-217"
+OBU_ID = "AMB-217"
 OBU_ADDR = ("10.0.0.2", 40000)
-RSU_ID   = 1
-RATE_BPS = 6e6                         # 802.11p 10 MHz 通道 6 Mbps
+RSU_ID = 1
+RATE_BPS = 6e6
 VARIANTS = ("baseline", "ed_v1", "ed_v2")
 VARIANT_LABEL = {"baseline": "傳統收齊才驗", "ed_v1": "Early-Drop+LRU (修正前)", "ed_v2": "Early-Drop+LRU (修正後)"}
 
@@ -56,15 +25,14 @@ SUMMARY_HEADERS = {
 
 
 def airtime(size):
-    """與 sim.trip_sim 相同的 802.11p 空中時間 (取平均退避，不含排隊)。"""
     return 58e-6 + 1.5 * 13e-6 + 40e-6 + 8 * (size + LINK_OVERHEAD) / RATE_BPS
 
 
-# ─── 傳統收齊才驗 RSU ────────────────────────────────────────────────────────
+# 傳統收齊才驗對照組
 class BaselineRSU:
     def __init__(self, parse, clock, timeout):
         self.parse, self.clock, self.timeout = parse, clock, timeout
-        self.buf = OrderedDict()          # 依建立順序，逾時從頭釋放
+        self.buf = OrderedDict()
         self.bytes = 0
         self.granted = set()
         self.full_verifies = self.wasted = 0
@@ -95,10 +63,10 @@ class BaselineRSU:
             return
         old = s["frags"][seq - 1]
         self.bytes += len(chunk) - (len(old) if old else 0)
-        s["frags"][seq - 1] = chunk                 # 後到覆蓋先到 (無承諾可判斷真偽)
+        s["frags"][seq - 1] = chunk
         if all(s["frags"]):
             f1 = s["frags"][0]
-            packet = f1[1 + f1[0] * 32:] + b"".join(s["frags"][1:])   # 去掉 F1 開頭的承諾欄位 (傳統設計不使用)
+            packet = f1[1 + f1[0] * 32:] + b"".join(s["frags"][1:])
             self._drop(key)
             self.full_verifies += 1
             payload = self.parse.parse_packet(packet, rsu_id=RSU_ID)
@@ -115,7 +83,7 @@ class BaselineRSU:
         return len(self.buf), self.bytes
 
 
-# ─── Worker ─────────────────────────────────────────────────────────────────
+# Worker
 _W = {}
 
 def _init_worker():
@@ -146,7 +114,6 @@ def _init_worker():
     _W.update(rsu=rsu, parse=parse, clock=clock, counters=counters, gen_packet=gen_packet,
               make_fragments=make_fragments, devnull=open(os.devnull, "w"))
 
-
 def _reset(variant):
     rsu, parse = _W["rsu"], _W["parse"]
     for d in (rsu.reassemble_buffer, rsu.recent_completed, rsu.recent_granted, rsu.id_active_session,
@@ -161,9 +128,8 @@ def _reset(variant):
     for k in _W["counters"]:
         _W["counters"][k] = 0
 
-
 def _legit_events(n_msgs, scenario, k_inject, rng):
-    """合法車輛 (與攻擊者冒用其位址的注入分片) 的事件：(時間, 封包, 來源, 是否攻擊)。"""
+    """產生合法車輛與注入攻擊的事件序列"""
     events, msg_ts = [], []
     for j in range(n_msgs):
         t0 = 0.5 + j * 1.0
@@ -173,19 +139,18 @@ def _legit_events(n_msgs, scenario, k_inject, rng):
         frags = _W["make_fragments"](pkt, msg_id=j + 1)
         seq = list(frags)
         if scenario == "inject_f1loss":
-            seq = frags[1:] + [frags[0]]               # 主 F1 掉包，尾端備用 F1 最後抵達 (DUP)
-        t = t0 + 0.0012                                 # OBU 產生封包耗時
+            seq = frags[1:] + [frags[0]]
+        t = t0 + 0.0012
         for f in seq:
             t += airtime(len(f))
             events.append((t, f, OBU_ADDR, False))
             if scenario.startswith("inject") and f[0] >= 2:
-                for _ in range(k_inject):             # 偽造同序號分片，緊跟在合法分片之後
+                for _ in range(k_inject):
                     fake = f[:4] + bytes(rng.getrandbits(8) for _ in range(len(f) - 4))
                     t += airtime(len(fake))
                     events.append((t, fake, OBU_ADDR, True))
         msg_ts.append(t0)
     return events, msg_ts
-
 
 def _attack_events(scenario, rate, duration, rng):
     if rate <= 0 or scenario not in ("flood_big", "flood_small", "ip_spoof", "ip_spoof_f1"):
@@ -197,12 +162,11 @@ def _attack_events(scenario, rate, duration, rng):
         t = (i + rng.random()) / rate
         msg_id = rng.randrange(1000, 65536)
         if scenario.startswith("ip_spoof"):
-            addr = (OBU_ADDR[0], rng.randrange(1024, 65536))         # 冒用救護車 IP
+            addr = (OBU_ADDR[0], rng.randrange(1024, 65536))
         else:
             addr = (f"172.{rng.randrange(16, 32)}.{rng.randrange(256)}.{rng.randrange(1, 255)}", rng.randrange(1024, 65536))
         out.append((t, struct.pack('!BBH', seq, 5, msg_id) + b"\xa5" * size, addr, True))
     return out
-
 
 def _buffer_stats(rsu):
     total = 0
@@ -238,7 +202,7 @@ def run_task(task):
                 base.prune()
                 base.process(pkt, addr, sock)
             else:
-                if t - last_prune >= _W["prune_interval"]:   # 同 RSU.main.receive_data
+                if t - last_prune >= _W["prune_interval"]:
                     rsu.prune_expired_sessions()
                     last_prune = t
                 rsu.process_fragment(pkt, addr, sock=sock, rsu_id=RSU_ID)
@@ -247,7 +211,7 @@ def run_task(task):
             if is_attack:
                 cpu_attack += dt
                 n_attack += 1
-            if t >= next_sample:                       # 每 5ms 取樣暫存量
+            if t >= next_sample:
                 sess, nbytes = base.stats() if base is not None else _buffer_stats(rsu)
                 peak_sess, peak_bytes = max(peak_sess, sess), max(peak_bytes, nbytes)
                 next_sample = t + 0.005
@@ -274,12 +238,11 @@ def run_task(task):
     }
 
 
-# ─── 圖表 ──────────────────────────────────────────────────────────────────
+# 畫圖
 VARIANT_COLOR = {"baseline": "#898781", "ed_v1": "#eb6834", "ed_v2": "#2a78d6"}
-VARIANT_STYLE = {"baseline": dict(linewidth=4.5, linestyle="solid", zorder=2),       # 粗灰線墊底，重疊時仍看得到
+VARIANT_STYLE = {"baseline": dict(linewidth=4.5, linestyle="solid", zorder=2),
                  "ed_v1": dict(linewidth=2, linestyle=(0, (4, 2)), zorder=3),
                  "ed_v2": dict(linewidth=2, linestyle="solid", zorder=4)}
-
 
 def _plot(rows, out):
     from sim.poster_exp import _setup_matplotlib, INK
@@ -292,7 +255,7 @@ def _plot(rows, out):
                 d.setdefault(r["variant"], []).append((r["intensity"], r[metric]))
         return {v: sorted(p) for v, p in d.items()}
 
-    # 圖 1：洪水攻擊
+    # 洪水攻擊圖
     fig, axes = plt.subplots(1, 3, figsize=(12, 3.9))
     panels = [("flood_big", "peak_buffer_kb", "1396B 假分片洪水：暫存資料量峰值 (KB)", True),
               ("flood_big", "grant_rate_pct", "1396B 假分片洪水：合法訊息放行率 (%)", False),
@@ -316,7 +279,7 @@ def _plot(rows, out):
         fig.savefig(os.path.join(out, f"fig_dos_flood.{ext}"), dpi=300)
     plt.close(fig)
 
-    # 圖 2：分片注入 / IP 限流濫用 (群組長條)
+    # 分片注入與 IP 冒用圖
     groups = [("inject", 1, "注入\nk=1"), ("inject", 3, "注入\nk=3"),
               ("inject_f1loss", 1, "F1 遺失\n+注入 k=1"), ("inject_f1loss", 3, "F1 遺失\n+注入 k=3"),
               ("ip_spoof", 100, "冒用 IP\n垃圾分片\n100/s"), ("ip_spoof", 200, "冒用 IP\n垃圾分片\n200/s"),
@@ -379,7 +342,7 @@ def main():
         tasks += [(sc, int(r), v, cfg) for r in args.spoof_rates.split(",") for v in VARIANTS]
 
     t0 = time.perf_counter()
-    print(f"共 {len(tasks)} 組 …", file=sys.stderr)
+    print(f"共 {len(tasks)} 組...", file=sys.stderr)
     with ProcessPoolExecutor(max_workers=args.jobs, initializer=_init_worker) as ex:
         rows = list(ex.map(run_task, tasks))
     elapsed = time.perf_counter() - t0

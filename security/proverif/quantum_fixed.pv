@@ -1,7 +1,4 @@
-(* 情境 4：量子攻擊者 × 修正版 (與現行程式碼實作一致，見 classical_fixed.pv 的 (a)~(g))
-   量子攻擊者以 Shor 破解所有 ECC 私鑰：CA ECC 根私鑰 d_CA、RSU 的 SSM 簽章私鑰 (ECDSA)；
-   ML-DSA-44 (車輛私鑰、CA 後量子根私鑰) 維持安全。
-   程式碼保留「Full 模式 ML-DSA 驗簽失敗 → 硬黑名單」，因此此處也保留，以檢查其殘餘風險。 *)
+(* 量子攻擊者，所有 ECC 私鑰外洩 - 修正版 *)
 
 free skCA: skey [private].
 free pskCA: pqsk [private].
@@ -11,14 +8,11 @@ free puA: bitstring.
 free pskA: pqsk [private].
 
 query m: bitstring; event(RSUGreen(idA, m)) ==> event(OBUSent(idA, m)).
-(* 閃黃燈只依賴 ECC (F1 輕量驗證)，量子攻擊者下預期仍可偽造 → 僅能作為「預備」訊號 *)
 query m: bitstring; event(RSUYellow(idA, m)) ==> event(OBUSent(idA, m)).
 query attacker(pskA).
 query attacker(pskCA).
-(* 殘餘風險：ECC 已不可信，ML-DSA 驗簽失敗無法歸責於本人 → 預期攻擊者可誘發封鎖 *)
 query event(Blacklist(idA)).
 query i: bitstring, m: bitstring; event(RSUGreen(i, m)) ==> event(EmergencyEnrolled(i)).
-(* 殘餘風險：SSM 以 ECDSA 簽章，預期可偽造 (影響為降級 / 頻寬，不會誤放行號誌) *)
 query i: bitstring, st: bitstring; event(OBUAcceptSSM(i, st)) ==> event(RSUSentSSM(i, st)).
 
 let OBU(tag: bitstring, pkpart: bitstring, certpart: bitstring, id: bitstring, sk: skey, pu: bitstring, psk: pqsk) =
@@ -85,7 +79,7 @@ process
   let pkCApq = ppk(pskCA) in
   let pkR = rpk(skR) in
   out(c, (qca, pkCApq, pkR));
-  out(c, (skCA, skR));                            (* Shor：所有 ECC 私鑰被破解 *)
+  out(c, (skCA, skR)); (* 假設所有 ECC 私鑰被破解 *)
   insert registry(idA, ambulance);
   let pkA = ppk(pskA) in
   let skA = ecqvSK(skCA, (idA, ambulance), h(pkA), puA) in

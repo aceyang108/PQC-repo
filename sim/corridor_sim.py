@@ -1,37 +1,4 @@
-"""
-多路口連續綠燈廊道 (Green Wave) 與快取機制效率模擬 (Monte Carlo)
-
-情境：救護車依序通過 N 個路口 (預設 4 個，RSU 1 → 2 → 3 → 4，拓樸同 RSU.main.DOWNSTREAM_TOPOLOGY)，
-起點距第 1 個路口 --first-distance 公尺，路口間距 --spacing 公尺，固定車速。
-每個路口沿用 sim.trip_sim 的發送迴圈：週期性送 SRM 直到該路口放行或車輛抵達該路口。
-「綠波達成」= 全部 N 個路口都在車輛抵達前放行。
-
-比較策略：
-  independent   各路口獨立驗證：不做有線骨幹預熱，每個路口都是第一次見到此車
-                → 車輛送 Full 封包 (公鑰 + CA 後量子憑證)，RSU 冷快取需重構 ECQV 公鑰。
-  prewarm_old   先傳給後面的 RSU (修正前 TTL)：上游路口放行後經有線骨幹把 (Q_U, PK_PQC) 推給下游，
-                SSM 告知車輛哪些路口已預熱 → 車輛在下游改送 Short。快取 TTL = 300m / 車速 + 30s (與實際間距無關)，
-                OBU 白名單固定 60 秒。
-  prewarm       同上，TTL 依實際路口間距估算 (間距 / 車速 × 2 + 30s)，並在 SSM 夾帶 TTL 讓 OBU 同步。
-
-快取效率：
-  F1 ECQV 快取命中率 = F1 驗證中免重構 Q_U 的比例；PQC 公鑰快取命中 = Short 封包驗證成功 (未回 status=6)。
-  Short 失效回退 = 車輛送 Short 但 RSU 快取已過期 / 未預熱，被回 status=6 要求補 Full。
-
-時鐘、通道、運算耗時同 sim.trip_sim (虛擬時鐘 + 802.11p 通道模型 + 固定運算耗時常數)。
---dwell：車輛通過第 1 個路口後在路段中停等 (例如塞車) 的秒數，停等期間不送訊息，用來測試快取 TTL。
-
-輸出 (預設 sim/results/ 底下下一個未使用的編號資料夾)：
-  corridor_summary.csv           每組 (環境, 間距, 停等, 策略) 的整趟彙總
-  corridor_by_intersection.csv   每個路口的指標
-  corridor_trials.csv            每趟次原始紀錄
-  fig_corridor.png/.svg          圖 1：各路口觸發時間 / 傳輸量 / RSU 運算 (中掉包環境)
-  fig_corridor_cache.png/.svg    圖 2：快取命中率與 Short 失效回退 vs 路口間距 / 停等時間
-  params.json
-
-用法 (於專案根目錄)：
-  python3 -m sim.corridor_sim
-"""
+"""多路口綠波廊道與快取預熱模擬"""
 import argparse, contextlib, csv, io, json, math, os, random, sys
 import time as _real_time
 from concurrent.futures import ProcessPoolExecutor
@@ -71,7 +38,7 @@ TRIAL_HEADERS = {
 }
 
 
-# ─── Worker ─────────────────────────────────────────────────────────────────
+# Worker
 _C = {}
 
 def _init(costs_ms):
@@ -95,7 +62,6 @@ def _init(costs_ms):
     parse.verify_f1_ecc, parse.reconstruct_obu_pubkey, parse.parse_packet = f1_c, ecqv_c, full_c
     _C["counters"] = counters
 
-
 def _configure(strategy, spacing):
     rsu = ts._W["rsu"]
     if strategy == "independent":
@@ -105,19 +71,18 @@ def _configure(strategy, spacing):
     rsu.PREWARM_LEGACY_TTL = strategy == "prewarm_old"
     rsu.DOWNSTREAM_DISTANCE_M = {(1, 2): spacing, (1, 3): 2 * spacing, (2, 3): spacing, (3, 4): spacing}
 
-
 def _run_trip(args, strategy, ch, n_int, spacing, dwell):
     rsu, clock, costs = ts._W["rsu"], ts._W["clock"], ts._W["costs"]
     cnt = _C["counters"]
     ts._reset_rsu()
     ch.reset()
-    known = {}                         # OBU 白名單：{路口: 到期時間 (趟次內相對秒)}
+    known = {}
     t, msg_id, rows = 0.0, 0, []
     t_enter = 0.0
     for i in range(1, n_int + 1):
         seg = args.first_distance if i == 1 else spacing
         if i > 1:
-            t_enter += dwell           # 通過上一個路口後在路段中停等 (不送訊息)
+            t_enter += dwell
         t = max(t, t_enter)
         t_arr = t_enter + seg / args.speed_mps
         dist = lambda tt: math.hypot(max(seg - args.speed_mps * max(tt - t_enter, 0.0), 0.0), args.rsu_offset)
@@ -152,7 +117,6 @@ def _run_trip(args, strategy, ch, n_int, spacing, dwell):
                     ssm = json.loads(data)
                     st = ssm["status"][0]["sigStatus"][0]["status"]
                     t_rel = t_ssm - SIM_EPOCH
-                    # 下行 SSM 經同一通道；送達才會更新 OBU 白名單
                     _, ok, t_dl = ch.transmit(len(data), t_rel, dist(t_rel))
                     if st == 4 and rec["green_t"] is None:
                         rec["green_t"] = t_rel
@@ -184,7 +148,6 @@ def _run_trip(args, strategy, ch, n_int, spacing, dwell):
                      "attempts": rec["attempts"], "bytes_up": rec["bytes_up"], "rsu_compute_ms": round(compute, 4),
                      "f1_verifies": d["f1"], "ecqv": d["ecqv"], "short_msgs": rec["short_msgs"],
                      "short_fallbacks": rec["fallbacks"], "first_short": rec["first_short"] or 0})
-        # 車輛抵達並通過路口 i (無論是否放行)，前往下一個路口
         t_enter = t_arr
     return rows
 
@@ -204,10 +167,9 @@ def run_config(task):
     return rows
 
 
-# ─── 彙總 ──────────────────────────────────────────────────────────────────
+# 統計彙總
 def _ratio(a, b):
     return round(100 * a / b, 2) if b else ""
-
 
 def summarize(rows, n_int):
     groups, by_int = {}, {}
@@ -256,7 +218,6 @@ def summarize(rows, n_int):
         })
     return summary, per_int
 
-
 def _write(path, rows, headers):
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
@@ -265,9 +226,8 @@ def _write(path, rows, headers):
             w.writerow(r[k] for k in headers)
 
 
-# ─── 圖表 ──────────────────────────────────────────────────────────────────
+# 畫圖
 STRAT_COLOR = {"independent": "#898781", "prewarm_old": "#eb6834", "prewarm": "#2a78d6"}
-
 
 def _plot(summary, per_int, out, base_spacing, env="mid"):
     from sim.poster_exp import _setup_matplotlib, INK
@@ -309,7 +269,7 @@ def _plot(summary, per_int, out, base_spacing, env="mid"):
             if pts:
                 ax.plot(*zip(*pts), marker="o", color=STRAT_COLOR[s], linewidth=2, label=STRATEGY_LABEL[s])
         ax.set_xlabel(label)
-        ax.set_title("每趟 Short 失效回退次數 (快取過期 → status=6 補 Full)", loc="left", fontsize=11, color=INK)
+        ax.set_title("每趟 Short 失效回退次數 (快取過期 -> status=6 補 Full)", loc="left", fontsize=11, color=INK)
     axes[0].legend(loc="upper left", fontsize=9)
     fig.tight_layout()
     for ext in ("png", "svg"):
@@ -341,10 +301,9 @@ def main():
         return
     out = args.out or ts._next_run_dir()
     os.makedirs(out, exist_ok=True)
-    # 衍生參數同 sim.trip_sim._resolve_args
     args.speed_mps = args.speed / 3.6
-    args.ber       = ts._kv_floats(args.ber, ts.DEFAULT_BER_REF)
-    args.queue_ms  = ts._kv_floats(args.queue_ms, ts.DEFAULT_QUEUE_MS)
+    args.ber = ts._kv_floats(args.ber, ts.DEFAULT_BER_REF)
+    args.queue_ms = ts._kv_floats(args.queue_ms, ts.DEFAULT_QUEUE_MS)
     with contextlib.redirect_stdout(io.StringIO()):
         costs_ms = ts.calibrate() if args.calibrate else dict(ts.DEFAULT_COSTS_MS)
     costs_ms = ts._kv_floats(args.costs_ms, costs_ms)
@@ -358,7 +317,7 @@ def main():
     tasks = [(args, e, s, d, st) for e, s, d in sorted(combos) for st in STRATEGIES]
 
     t0 = _real_time.perf_counter()
-    print(f"共 {len(tasks)} 組，每組 {args.trials} 趟 …", file=sys.stderr)
+    print(f"共 {len(tasks)} 組，每組 {args.trials} 趟...", file=sys.stderr)
     with ProcessPoolExecutor(max_workers=args.jobs, initializer=_init, initargs=(costs_ms,)) as ex:
         rows = [r for part in ex.map(run_config, tasks) for r in part]
     elapsed = _real_time.perf_counter() - t0

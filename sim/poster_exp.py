@@ -1,27 +1,4 @@
-"""
-海報用實驗：呈現 Short 封包與 DUP / XOR 冗餘模式的優化成果
-
-實驗 A ─ 掉包率掃描 (單則訊息可靠度)
-  固定 BER (α = 0，與距離無關)，以「1400B MTU 分片的掉包率」為橫軸 0%~50% 掃描，
-  每點每組 1000 則訊息，量測「單則訊息直接觸發綠燈」的機率。
-  BER 由 PER_ref 反推：BER = 1 - (1 - PER_ref)^(1 / (8·(1400 + 64)))，
-  同一 BER 下較小的分片 (Short 封包、XOR 的 607B F1) 掉包率自然較低。
-  車輛設定為 1 秒內抵達 (距離 10m、36km/h)，每趟恰好只送一則訊息，故成功率 = 單則訊息成功率。
-
-實驗 B ─ 實際行車 (多次重試)
-  與第 1 組實驗相同情境 (300m、60km/h、間隔 1s)，中/高掉包環境 (獨立模型)，每組 1000 趟。
-
-輸出 (預設 sim/results/ 底下下一個未使用的編號資料夾)：
-  loss_sweep.csv      實驗 A 結果
-  trip.csv            實驗 B 彙總
-  kpis.csv            海報重點數據 (基準 vs 本系統，含改善幅度)
-  fig_loss_sweep.png/.svg   圖 1：單則訊息綠燈觸發率 vs 分片掉包率
-  fig_trip.png/.svg         圖 2：實際行車三項指標 (中掉包環境)
-  params.json
-
-用法 (於專案根目錄)：
-  python3 -m sim.poster_exp
-"""
+"""海報實驗：掉包率掃描與行車對照"""
 import argparse, csv, json, math, os, sys, time
 from concurrent.futures import ProcessPoolExecutor
 
@@ -29,27 +6,25 @@ from sim.trip_sim import (_resolve_args, _init_worker, _run_config, _summarize, 
                           _next_run_dir, _git_commit, LINK_OVERHEAD, GE_REF_SIZE)
 
 PACKETS = ("full", "short")
-MODES   = ("none", "dup", "xor")
-PER_GRID = [i * 5 for i in range(11)]            # 1400B 分片掉包率 0%, 5%, ..., 50%
+MODES = ("none", "dup", "xor")
+PER_GRID = [i * 5 for i in range(11)]
 
-# ─── 圖表配色 (dataviz 參考調色盤，已通過 CVD 驗證) ──────────────────────────
+# 圖表配色
 INK, INK2, MUTED = "#0b0b0b", "#52514e", "#898781"
 GRID, AXIS, SURFACE = "#e1e0d9", "#c3c2b7", "#fcfcfb"
-MODE_COLOR = {"none": MUTED, "dup": "#2a78d6", "xor": "#eb6834"}   # 基準為中性灰，DUP 藍、XOR 橘
+MODE_COLOR = {"none": MUTED, "dup": "#2a78d6", "xor": "#eb6834"}
 MODE_LABEL = {"none": "None", "dup": "DUP", "xor": "XOR"}
 PACKET_LABEL = {"full": "Full", "short": "Short"}
-PACKET_STYLE = {"full": (0, (4, 3)), "short": "solid"}               # Full 虛線、Short 實線
+PACKET_STYLE = {"full": (0, (4, 3)), "short": "solid"}
 
 
 def per_to_ber(per_pct):
     bits = 8 * (GE_REF_SIZE + LINK_OVERHEAD)
     return 1.0 - (1.0 - per_pct / 100.0) ** (1.0 / bits)
 
-
 def ci95(p, n):
-    """二項比例 95% 信賴區間半寬 (常態近似，單位：百分點)。"""
+    """95% 信賴區間半寬"""
     return 1.96 * math.sqrt(p * (1 - p) / n) * 100 if n else 0.0
-
 
 def _write_csv(path, rows, headers):
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -58,20 +33,18 @@ def _write_csv(path, rows, headers):
         for r in rows:
             w.writerow(r[k] for k in headers)
 
-
-# ─── 實驗 ──────────────────────────────────────────────────────────────────
+# 跑實驗
 def build_tasks(trials, seed):
-    envs  = [f"p{p:02d}" for p in PER_GRID]
-    ber   = ",".join(f"{e}={per_to_ber(p):.6e}" for e, p in zip(envs, PER_GRID))
+    envs = [f"p{p:02d}" for p in PER_GRID]
+    ber = ",".join(f"{e}={per_to_ber(p):.6e}" for e, p in zip(envs, PER_GRID))
     queue = ",".join(f"{e}=0.5" for e in envs)
     sweep_args, costs = _resolve_args(["--distance", "10", "--speed", "36", "--interval", "1", "--alpha", "0",
                                        "--trials", str(trials), "--seed", str(seed), "--envs", ",".join(envs),
                                        "--ber", ber, "--queue-ms", queue, "--out", "-"])
     trip_args, _ = _resolve_args(["--trials", str(trials), "--seed", str(seed), "--envs", "mid,high", "--out", "-"])
-    tasks  = [(sweep_args, e, "iid", p, m) for e in envs for p in PACKETS for m in MODES]
+    tasks = [(sweep_args, e, "iid", p, m) for e in envs for p in PACKETS for m in MODES]
     tasks += [(trip_args, e, "iid", p, m) for e in ("mid", "high") for p in PACKETS for m in MODES]
     return tasks, sweep_args, trip_args, costs
-
 
 def run(tasks, costs, jobs):
     results = {}
@@ -83,7 +56,7 @@ def run(tasks, costs, jobs):
     return results
 
 
-# ─── 圖表 ──────────────────────────────────────────────────────────────────
+# 畫圖
 def _setup_matplotlib():
     import matplotlib
     matplotlib.use("Agg")
@@ -93,7 +66,7 @@ def _setup_matplotlib():
         if os.path.exists(path):
             fm.fontManager.addfont(path)
     plt.rcParams.update({
-        "font.family": ["Heiti TC", "sans-serif"],     # macOS 內建繁中字型 (STHeiti)
+        "font.family": ["Heiti TC", "sans-serif"],
         "axes.unicode_minus": False, "font.size": 11,
         "axes.edgecolor": AXIS, "axes.linewidth": 1, "axes.labelcolor": INK2,
         "xtick.color": MUTED, "ytick.color": MUTED, "xtick.labelcolor": INK2, "ytick.labelcolor": INK2,
@@ -119,7 +92,7 @@ def fig_loss_sweep(plt, sweep_rows, out):
         ax.plot(xs, ys, "o", color=MODE_COLOR[m], markersize=5.5, markeredgecolor=SURFACE,
                 markeredgewidth=1.5, zorder=4)
 
-    # 只標兩條故事主線的端點：最差 (Full/None) 與最佳 (Short/XOR)
+    # 標註端點數值
     for (p, m) in (("full", "none"), ("short", "xor")):
         x, y = max(series[(p, m)])
         ax.annotate(f"{PACKET_LABEL[p]}+{MODE_LABEL[m]}  {y:.0f}%", (x, y), xytext=(6, 0),
@@ -155,7 +128,7 @@ def fig_trip(plt, trip_rows, out, env="mid"):
         ("bytes_up_mean", "每次綠燈總傳輸量（KB）", lambda v: f"{v / 1000:.1f}"),
     ]
     fig, axes = plt.subplots(1, 3, figsize=(10, 3.6), sharey=True)
-    ypos = [5.6 - i - (0.6 if i >= 3 else 0) for i in range(6)]          # Full 與 Short 兩組之間留白
+    ypos = [5.6 - i - (0.6 if i >= 3 else 0) for i in range(6)]
     for ax, (key, title, fmt) in zip(axes, panels):
         vals = [float(rows[k][key]) / (1000 if key == "bytes_up_mean" else 1) for k in order]
         ax.barh(ypos, vals, height=0.62, color=[MODE_COLOR[m] for _, m in order], zorder=3)
@@ -175,16 +148,15 @@ def fig_trip(plt, trip_rows, out, env="mid"):
     plt.close(fig)
 
 
-# ─── KPI ───────────────────────────────────────────────────────────────────
+# 整理 KPI
 def _latest_compute_csv():
-    """sim/results/ 底下編號最大、含 compute_summary.csv 的資料夾 (bench_compute 的最新結果)。"""
+    """找最新一次 bench_compute 的結果檔"""
     runs = [d for d in os.listdir("sim/results") if d.isdigit()
             and os.path.exists(os.path.join("sim/results", d, "compute_summary.csv"))]
     return os.path.join("sim/results", max(runs, key=int), "compute_summary.csv") if runs else None
 
-
 def build_kpis(sweep_rows, trip_rows, samples, compute_csv=None):
-    sw   = {(r["per_ref_pct"], r["packet"], r["mode"]): r for r in sweep_rows}
+    sw = {(r["per_ref_pct"], r["packet"], r["mode"]): r for r in sweep_rows}
     trip = {(r["env"], r["packet"], r["mode"]): r for r in trip_rows}
     kpis = []
 

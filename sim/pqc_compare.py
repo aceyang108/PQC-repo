@@ -1,22 +1,4 @@
-"""
-後量子簽章演算法對照：ML-DSA-44 (預設) vs Falcon-512
-
-每個演算法在獨立的暫存工作目錄 (tempfile) 以 sim.provision 佈建全新 CA / RSU / OBU 金鑰，
-再執行同一組實驗，不會動到專案根目錄現有金鑰：
-  1. sim.bench_compute   運算耗時微基準 (--iterations)
-  2. sim.trip_sim        單一路口行車模擬 (--calibrate：運算耗時改用該演算法的本機實測值)
-
-輸出 (預設 sim/results/ 底下下一個未使用的編號資料夾)：
-  <alg>/compute/…、<alg>/trip/…   各演算法的原始實驗結果 (格式同 bench_compute / trip_sim)
-  pqc_sizes.csv            金鑰 / 簽章 / 封包大小與分片數
-  pqc_compute.csv          關鍵運算耗時對照
-  pqc_trip.csv             行車模擬主要指標對照
-  fig_pqc_compare.png/.svg 圖：封包大小、觸發時間、RSU 運算耗時
-  params.json
-
-用法 (於專案根目錄)：
-  python3 -m sim.pqc_compare
-"""
+"""ML-DSA-44 與 Falcon-512 對照實驗"""
 import argparse, csv, json, os, shutil, subprocess, sys, tempfile, time
 
 from sim.trip_sim import _next_run_dir, _git_commit
@@ -26,12 +8,9 @@ ALG_COLOR = {"ML-DSA-44": "#898781", "Falcon-512": "#2a78d6"}
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 COMPUTE_ITEMS = [
-    ("obu_mldsa_sign", "OBU 後量子簽章"),
-    ("rsu_mldsa_verify", "RSU 後量子驗簽"),
-    ("obu_gen_packet_full", "OBU 產生 Full 封包"),
-    ("obu_gen_packet_short", "OBU 產生 Short 封包"),
-    ("rsu_parse_packet_full", "RSU 解析 Full"),
-    ("rsu_parse_packet_short", "RSU 解析 Short"),
+    ("obu_mldsa_sign", "OBU 後量子簽章"), ("rsu_mldsa_verify", "RSU 後量子驗簽"),
+    ("obu_gen_packet_full", "OBU 產生 Full 封包"), ("obu_gen_packet_short", "OBU 產生 Short 封包"),
+    ("rsu_parse_packet_full", "RSU 解析 Full"), ("rsu_parse_packet_short", "RSU 解析 Short"),
     ("rsu_message_e2e_full_cold", "RSU 端到端 Full (冷)"),
     ("rsu_message_e2e_short_prewarmed", "RSU 端到端 Short (預熱)"),
 ]
@@ -39,18 +18,15 @@ TRIP_METRICS = ["單則訊息大小(B)", "單則分片數", "單則傳輸量(B)"
                 "觸發耗時_平均(s)", "觸發耗時_P95(s)", "嘗試次數_平均", "綠燈SSM端到端延遲_中位數(ms)",
                 "每次綠燈上行傳輸量_平均(B)"]
 
-
 def _read(path):
     with open(path, newline="", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
-
 
 def _write(path, header, rows):
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(header)
         w.writerows(rows)
-
 
 def _pct_change(a, b):
     try:
@@ -59,11 +35,10 @@ def _pct_change(a, b):
     except ValueError:
         return ""
 
-
 def run_alg(alg, out, args):
-    """在暫存目錄佈建 alg 的金鑰並執行實驗，結果寫入 out/<alg>/。"""
+    """在暫存目錄佈建金鑰並跑完該演算法的實驗"""
     env = dict(os.environ, PQC_SIG_ALG=alg, PYTHONPATH=ROOT,
-               GIT_DIR=os.path.join(ROOT, ".git"), GIT_WORK_TREE=ROOT)   # 讓 params.json 的 git_commit 指向本專案
+               GIT_DIR=os.path.join(ROOT, ".git"), GIT_WORK_TREE=ROOT)
     dest = os.path.join(out, alg)
     ws = tempfile.mkdtemp(prefix=f"pqc_{alg}_")
     py = sys.executable
@@ -75,7 +50,7 @@ def run_alg(alg, out, args):
              "--channels", "iid", "--jobs", str(args.jobs), "--out", os.path.join(dest, "trip")],
         ]
         for cmd in steps:
-            print(f"[{alg}] {' '.join(cmd[2:4])} …", file=sys.stderr)
+            print(f"[{alg}] {' '.join(cmd[2:4])}...", file=sys.stderr)
             subprocess.run(cmd, cwd=ws, env=env, check=True, stdout=subprocess.DEVNULL)
         sizes = subprocess.run([py, "-c", _SIZE_PROBE], cwd=ws, env=env, check=True,
                                capture_output=True, text=True).stdout
@@ -84,7 +59,7 @@ def run_alg(alg, out, args):
         shutil.rmtree(ws, ignore_errors=True)
 
 
-# 在佈建好的工作目錄量測金鑰 / 簽章 / 封包大小 (每種封包取 200 則平均，Falcon 簽章長度不固定)
+# 量測封包與金鑰大小用的子腳本
 _SIZE_PROBE = r"""
 import contextlib, io, json, statistics, oqs, pki
 from OBU.encode_packet import gen_packet, load_cert
@@ -114,7 +89,7 @@ def _plot(sizes, comp, trip, out, env):
     fig, axes = plt.subplots(1, 3, figsize=(12, 3.9))
     w = 0.36
 
-    # (a) 封包大小
+    # 封包大小
     cats = [("full", "Full 封包"), ("short", "Short 封包")]
     for k, alg in enumerate(ALGS):
         xs = [i + (k - 0.5) * w for i in range(len(cats))]
@@ -126,7 +101,7 @@ def _plot(sizes, comp, trip, out, env):
     axes[0].set_ylim(0, max(sizes[a]["full"]["bytes_mean"] for a in ALGS) / 1000 * 1.3)
     axes[0].set_title("單則訊息大小 (KB) 與分片數", loc="left", fontsize=11, color=INK)
 
-    # (b) 中掉包環境平均觸發時間
+    # 平均觸發時間
     combos = [("full", "none"), ("full", "xor"), ("short", "none"), ("short", "xor")]
     for k, alg in enumerate(ALGS):
         xs = [i + (k - 0.5) * w for i in range(len(combos))]
@@ -137,7 +112,7 @@ def _plot(sizes, comp, trip, out, env):
     axes[1].set_xticks(range(len(combos)), [f"{p.capitalize()}+{m.upper() if m != 'none' else 'None'}" for p, m in combos])
     axes[1].set_title(f"平均綠燈觸發時間 (s)，{'中' if env == 'mid' else env}掉包環境", loc="left", fontsize=11, color=INK)
 
-    # (c) 運算耗時
+    # 運算耗時
     items = [("obu_mldsa_sign", "PQC 簽章"), ("rsu_mldsa_verify", "PQC 驗簽"),
              ("rsu_message_e2e_full_cold", "RSU 端到端\nFull"), ("rsu_message_e2e_short_prewarmed", "RSU 端到端\nShort")]
     for k, alg in enumerate(ALGS):

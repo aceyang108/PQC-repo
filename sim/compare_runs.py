@@ -1,24 +1,4 @@
-"""
-舊版 (安全修正 F-1~F-7 之前) 與新版實驗結果比對
-
-讀取 sim/results/ 底下的三組成對資料夾，輸出逐項比對 (舊版、新版、差值、變化幅度)：
-  1_old -> 1   trip_sim 行車模擬 (summary.csv)
-  2_old -> 2   bench_compute 運算量測 (compute_summary.csv)
-  3_old -> 3   poster_exp 海報實驗 (loss_sweep.csv、trip.csv、kpis.csv)
-
-輸出 (預設 sim/results/compare_old_vs_new)：
-  trip_compare.csv          行車模擬：每組 (環境, 掉包模型, 封包, 模式) 的主要指標
-  compute_compare.csv       運算量測：每個項目的平均 / 中位數 / P95
-  loss_sweep_compare.csv    掉包率掃描：單則訊息綠燈觸發率
-  kpis_compare.csv          海報 KPI
-  fig_compare_trip.png/.svg       圖 1：中掉包環境行車指標 (舊 vs 新)
-  fig_compare_loss_sweep.png/.svg 圖 2：單則訊息觸發率 vs 掉包率 (舊 vs 新)
-  fig_compare_compute.png/.svg    圖 3：關鍵運算耗時 (舊 vs 新)
-  params.json
-
-用法 (於專案根目錄)：
-  python3 -m sim.compare_runs
-"""
+"""比對舊版與新版實驗結果並畫圖"""
 import argparse, csv, json, os, time
 
 from sim.trip_sim import _git_commit
@@ -27,7 +7,7 @@ from sim.poster_exp import (_setup_matplotlib, INK, INK2, MUTED, SURFACE,
 
 BASE = "sim/results"
 PAIRS = {"trip": ("1_old", "1"), "compute": ("2_old", "2"), "poster": ("3_old", "3")}
-OLD_COLOR, NEW_COLOR = MUTED, "#2a78d6"          # 舊版中性灰、新版藍
+OLD_COLOR, NEW_COLOR = MUTED, "#2a78d6"
 
 TRIP_KEYS = ["掉包環境", "掉包模型", "封包類型", "模式"]
 TRIP_METRICS = ["單則訊息大小(B)", "單則分片數", "單則傳輸量(B)", "綠燈觸發成功率(%)", "一次成功率(%)",
@@ -37,23 +17,18 @@ TRIP_METRICS = ["單則訊息大小(B)", "單則分片數", "單則傳輸量(B)"
 COMPUTE_METRICS = ["平均(ms)", "中位數(ms)", "P95(ms)"]
 SWEEP_KEYS = ["分片掉包率_1400B(%)", "封包類型", "模式"]
 SWEEP_METRICS = ["單則訊息綠燈觸發率(%)", "單則傳輸量(B)", "單則分片數"]
-# 圖 3 呈現的運算項目 (項目代碼, 圖上標籤)
+# 圖表要畫的運算項目
 COMPUTE_FIG_ITEMS = [
-    ("obu_gen_packet_full", "OBU 產生 Full 封包"),
-    ("obu_gen_packet_short", "OBU 產生 Short 封包"),
-    ("rsu_f1_verify_cold", "RSU F1 驗證 (冷)"),
-    ("rsu_f1_verify_hot", "RSU F1 驗證 (熱)"),
-    ("rsu_parse_packet_full", "RSU 解析 Full"),
-    ("rsu_parse_packet_short", "RSU 解析 Short"),
+    ("obu_gen_packet_full", "OBU 產生 Full 封包"), ("obu_gen_packet_short", "OBU 產生 Short 封包"),
+    ("rsu_f1_verify_cold", "RSU F1 驗證 (冷)"), ("rsu_f1_verify_hot", "RSU F1 驗證 (熱)"),
+    ("rsu_parse_packet_full", "RSU 解析 Full"), ("rsu_parse_packet_short", "RSU 解析 Short"),
     ("rsu_message_e2e_full_cold", "RSU 端到端 Full (冷)"),
     ("rsu_message_e2e_short_prewarmed", "RSU 端到端 Short (預熱)"),
 ]
 
-
 def _read(path):
     with open(path, newline="", encoding="utf-8-sig") as f:
         return list(csv.DictReader(f))
-
 
 def _write(path, header, rows):
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
@@ -61,29 +36,23 @@ def _write(path, header, rows):
         w.writerow(header)
         w.writerows(rows)
 
-
 def _num(v):
     try:
         return float(v)
     except (TypeError, ValueError):
         return None
 
-
 def _fmt(v):
     return "" if v is None else f"{v:.6g}"
 
-
 def _diff(old, new):
-    """回傳 (差值, 變化幅度%)；任一側缺值時為空，基準為 0 時幅度為空。"""
     o, n = _num(old), _num(new)
     if o is None or n is None:
         return "", ""
     return _fmt(n - o), (f"{(n - o) / o * 100:.1f}" if o else "")
 
-
 def compare_table(old_rows, new_rows, keys, metrics):
-    """以 keys 對齊舊新兩表，回傳長格式列：keys..., 指標, 舊版, 新版, 差值, 變化幅度(%)。
-    只存在於單側的組合也會輸出 (另一側留空)。"""
+    """對齊舊新兩表並算出差值與變化幅度"""
     old = {tuple(r[k] for k in keys): r for r in old_rows}
     new = {tuple(r[k] for k in keys): r for r in new_rows}
     order = list(old) + [k for k in new if k not in old]
@@ -97,12 +66,11 @@ def compare_table(old_rows, new_rows, keys, metrics):
 
 
 def _lookup(rows, keys, metric):
-    """把 compare_table 的輸出轉成 {(keys..., 指標): (舊, 新)}。"""
     n = len(keys)
     return {tuple(r[:n]) + (r[n],): (_num(r[n + 1]), _num(r[n + 2])) for r in rows if r[n] == metric}
 
 
-# ─── 圖表 ──────────────────────────────────────────────────────────────────
+# 畫圖
 def _save(fig, out, name):
     fig.tight_layout()
     for ext in ("png", "svg"):
@@ -201,7 +169,7 @@ def fig_compute(plt, comp_old_rows, comp_new_rows, out, liboqs):
     ax.grid(axis="y", visible=False)
     ax.tick_params(axis="y", length=0)
     _legend_old_new(ax)
-    ax.set_title(f"關鍵運算耗時 舊版 vs 新版（liboqs {liboqs[0]} → {liboqs[1]}）",
+    ax.set_title(f"關鍵運算耗時 舊版 vs 新版（liboqs {liboqs[0]} -> {liboqs[1]}）",
                  loc="left", fontsize=13, color=INK, pad=10)
     _save(fig, out, "fig_compare_compute")
     plt.close(fig)
@@ -215,25 +183,25 @@ def main():
     path = lambda run, name: os.path.join(BASE, run, name)
     cols = ["指標", "舊版", "新版", "差值", "變化幅度(%)"]
 
-    # 1. 行車模擬
+    # 行車模擬
     t_old, t_new = (_read(path(r, "summary.csv")) for r in PAIRS["trip"])
     trip = compare_table(t_old, t_new, TRIP_KEYS, TRIP_METRICS)
     _write(os.path.join(args.out, "trip_compare.csv"), TRIP_KEYS + cols, trip)
 
-    # 2. 運算量測
+    # 運算量測
     c_old, c_new = (_read(path(r, "compute_summary.csv")) for r in PAIRS["compute"])
     comp = compare_table(c_old, c_new, ["項目代碼"], COMPUTE_METRICS)
     desc = {r["項目代碼"]: (r["項目說明"], r["分類"]) for r in c_old + c_new}
     comp = [[r[0], *desc[r[0]], *r[1:]] for r in comp]
     _write(os.path.join(args.out, "compute_compare.csv"), ["項目代碼", "項目說明", "分類"] + cols, comp)
 
-    # 3. 海報實驗
+    # 海報實驗
     s_old, s_new = (_read(path(r, "loss_sweep.csv")) for r in PAIRS["poster"])
     sweep = compare_table(s_old, s_new, SWEEP_KEYS, SWEEP_METRICS)
     _write(os.path.join(args.out, "loss_sweep_compare.csv"), SWEEP_KEYS + cols, sweep)
 
     k_old, k_new = (_read(path(r, "kpis.csv")) for r in PAIRS["poster"])
-    k_key = lambda r: (r["指標"], r["比較 (基準 -> 對照)"].split(" (run")[0])   # KPI 標籤含 run 編號，比對時去除
+    k_key = lambda r: (r["指標"], r["比較 (基準 -> 對照)"].split(" (run")[0])
     kold = {k_key(r): r for r in k_old}
     kpis = []
     for r in k_new:

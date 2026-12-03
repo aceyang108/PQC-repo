@@ -6,7 +6,7 @@
 - **形式化驗證**：ProVerif 2.05，4 個情境（古典 / 量子攻擊者 × 修正前 / 修正後）→ [`results/proverif_results.csv`](results/proverif_results.csv)（攻擊路徑見 `results/proverif_*.txt`）
 
 > **修正前**：`sim` 分支 commit `86e284f`。首輪驗證找到 6 個缺口（F-1 ~ F-6），實作修正時又發現 F-7。
-> **修正後**：本文件所在版本，F-1 ~ F-7 皆已實作；程式碼內以「【安全修正 F-x】」註解標示。
+> **修正後**：本文件所在版本，F-1 ~ F-7 皆已實作。
 > **第二輪審查**（抗阻斷實驗與綠波廊道實驗時發現）：F-8（跨路口轉送）與可用性問題 A-1 ~ A-6，見第 5.2 節。
 
 **結果總覽**
@@ -69,41 +69,41 @@ RSU 驗證順序（[`parse.py`](../RSU/parse.py)）：ECC 簽章與角色 → H(
 
 ## 3. 威脅模型表
 
-結論：✅ 已防禦　⚠️ 部分防禦（殘餘風險見第 6 節）　❌ 未防禦
+結論：已防禦 / 部分防禦（殘餘風險見第 6 節） / 未防禦
 
 | # | 類別 | 攻擊手法 | 防禦機制（程式位置） | 測試 | 修正前 | 修正後 |
 |---|---|---|---|---|---|---|
-| 1 | 偽造 | 無金鑰者以隨機 ECC 金鑰偽造 AMB-217 的 SRM | ECQV 重構 Q_U = e·P_U + Q_CA 後驗 ECDSA（[`parse.py:257`](../RSU/parse.py#L257)） | F1 | ✅ | ✅ |
-| 2 | 竄改 | 簽章後修改 SRM 欄位（路口編號） | ECDSA 與 ML-DSA 簽章涵蓋 payload | T1 | ✅ | ✅ |
-| 3 | 竄改 | 翻轉 ECDSA 簽章位元 | ECDSA 驗簽 | T2 | ✅ | ✅ |
-| 4 | 竄改 | 竄改後續分片中的 ML-DSA 簽章 | F1 SHA-256 分片雜湊承諾 Early-Drop（[`main.py:623`](../RSU/main.py#L623)） | T3 | ✅ | ✅ |
-| 5 | 竄改 | 置換 Full 封包的 PQC 公鑰並重算分片承諾 | H(pk_PQC) 綁入 ECQV 糾纏值 e，RSU 比對雜湊（[`parse.py:369`](../RSU/parse.py#L369)） | T4 | ✅ | ✅ |
-| 6 | 竄改／嫁禍 | 轉送合法 F1，竄改 ML-DSA 簽章並**重算 F1 分片承諾** | **F-1**：ECC 簽章涵蓋 H(sig_PQC)；竄改落在 `PQC_SIG_HASH_MISMATCH`，只丟棄、不封鎖（[`parse.py:352`](../RSU/parse.py#L352)） | T5 | ❌ 合法車被封鎖 30 s | ✅ |
-| 7 | 竄改 | 對合法會話注入偽造 F2 | Early-Drop 雜湊承諾 | T6 | ✅ | ✅ |
-| 8 | 竄改 | 搶先送出被污染的 XOR 修復片 | 還原片比對 F1 承諾，污染片只淘汰不刪會話（[`main.py:447`](../RSU/main.py#L447)） | T7 | ✅ | ✅ |
-| 9 | 竄改／快取污染 | 快取已暖時，轉送合法 SRM 與 ECC 簽章，換上攻擊者的 pqc_pub_hash、PQC 公鑰與 ML-DSA 簽章 | **F-7**：ECQV 快取鍵涵蓋 (ID, role, P_U, H(pk))（[`parse.py:74`](../RSU/parse.py#L74)）；F-1、F-5 | T8 | ❌ 快取被污染，合法車 Short 失效 | ✅ |
-| 10 | 冒充 | 已註冊車用自己的金鑰，宣稱 ID = AMB-217 | ECQV：Q_U 由宣稱的 ID 重構，金鑰不匹配 | I1 | ✅ | ✅ |
-| 11 | 冒充 | 已註冊車盜用 AMB-217 的 P_U 與公鑰雜湊 | ECQV 隱式憑證綁定 d_U ↔ (ID, role, P_U, H(pk)) | I2 | ✅ | ✅ |
-| 12 | 越權 | **已註冊的一般車**在 SRM 自稱 role = 救護車，或竄改封包的角色欄位 | **F-2**：角色綁入 ECQV 與 CA 憑證，RSU 要求緊急角色且與 SRM 一致（[`parse.py:196`](../RSU/parse.py#L196)） | I3 | ❌ 取得綠燈 | ✅ |
-| 13 | 冒充 | 向 CA 冒名申請 ID = AMB-217（或未登記 ID）的憑證 | **F-3**：CA 名冊 + HMAC 驗證註冊請求（[`enroll.py:14`](../CA/enroll.py#L14)、[`listen.py:45`](../CA/listen.py#L45)） | I4 | ❌ CA 發出第二張 AMB-217 憑證 | ✅ |
-| 14 | 嫁禍 | 大量送出宣稱 AMB-217 的無效 F1 | 認證前一律只丟棄、不封鎖 | I5 | ✅ | ✅ |
-| 15 | 重放 | 150 ms 後重放截獲的訊息 | `full_timestamp` 150 ms 時效（[`parse.py:270`](../RSU/parse.py#L270)） | R1 | ✅ | ✅ |
-| 16 | 重放 | 150 ms 內、合法會話進行中，從其他位址重放 | 每車會話以 F1 時間戳去重（[`main.py:559`](../RSU/main.py#L559)） | R2 | ✅ | ✅ |
-| 17 | 重放 | 150 ms 內、**合法會話完成後**從其他位址重放 | **F-4**：以 (obu_id, full_timestamp) 記錄已放行的 SRM（[`main.py:282`](../RSU/main.py#L282)、[`main.py:531`](../RSU/main.py#L531)） | R3 | ❌ 重複放行 | ✅ |
-| 18 | 偽造下行 | 偽造 SSM（未簽章、或自簽 RSU 憑證）status = 6 迫使車輛退回 Full | **F-6**：OBU 驗證 CA 簽發的 RSU 憑證與 SSM 簽章（[`OBU/main.py:40`](../OBU/main.py#L40)、[`pki.py`](../pki.py)） | S1 | ❌（程式碼審查） | ✅ |
-| 19 | 偽造下行 | RSU 2 的合法金鑰簽出宣稱路口 1 的 SSM（status = 4 + 預熱清單） | **F-6**：SSM 路口編號須等於憑證上的 RSU 編號 | S2 | ❌（程式碼審查） | ✅ |
-| 20 | 重放下行 | 重放 1 秒前截獲的合法 status = 6 SSM | **F-6**：OBU 拒絕超過 1 秒的 SSM | S3 | ❌（程式碼審查） | ✅ |
-| 21 | 量子 | 破解車輛 ECDSA，偽造 Full 封包 | Tier-2 ML-DSA-44 驗簽擋下綠燈；**仍可**偽造閃黃燈並誘發硬封鎖 | Q1 | ⚠️ | ⚠️ 見 6.1 |
-| 22 | 量子 | 破解車輛 ECDSA，偽造 Short 封包 | ML-DSA 以快取中的公鑰驗證 | Q2 | ✅ | ✅ |
-| 23 | 量子 | 破解 **CA 的 ECC 根金鑰**，自行簽發綁定自己 ML-DSA 公鑰的 AMB-217 憑證 | **F-5**：Full 封包須附 CA ML-DSA-44 憑證（[`parse.py:379`](../RSU/parse.py#L379)） | Q3 | ❌ 兩層驗證皆通過 | ✅ |
-| 24 | 量子 | 只破解車輛 ECDSA（不需 CA 金鑰），快取已暖時以**自己的 ML-DSA 金鑰**送 Full 封包 | **F-7** 快取鍵 + **F-5** CA 後量子憑證 | Q4 | ❌ 取得綠燈並污染快取 | ✅ |
-| 25 | 阻斷服務 | 大量封包、不完整分片耗盡記憶體 | F1 IP 限流 50 包/秒、每車 F1 限流 10 次/秒、暫存池上限 100、LRU 快取上限；量測見 `sim/results/4` | T6、I5、D2 | ⚠️ | ⚠️ 冒用救護車 IP 送假 F1 仍可耗盡其 F1 額度（6.3） |
-| 26 | 金鑰保密 | 從通訊內容推得私鑰 | 協定只傳公鑰與簽章 | ProVerif | ✅ | ✅ |
-| 27 | 重放／轉送 | 150 ms 內把救護車發給路口 2 的合法 SRM 轉送給路口 1 | **F-8**：SRM 目標路口須等於收件 RSU（`parse.srm_targets_rsu`） | R4 | ❌ 路口 1 放行 | ✅ |
-| 28 | 阻斷服務 | 先送一片宣稱較少分片數的偽造分片，再讓合法 F1 抵達 | **A-1**：分片數以通過認證的 F1 為準；`receive_data` 攔截單一封包例外 | D1 | ❌ RSU 程序 IndexError 停機 | ✅ |
-| 29 | 阻斷服務 | 合法 F1 之後，以偽造來源 IP 開 150 個假會話擠滿暫存池 | **A-2**：滿槽優先淘汰未認證會話 | D2 | ❌ 救護車會話被淘汰 | ✅ |
-| 30 | 阻斷服務 | 冒用救護車 IP 狂送垃圾後續分片，耗盡其 IP 限流額度 | **A-3**：IP 限流只套用在 F1 | D3 | ❌ 合法分片被限流丟棄 | ✅ |
-| 31 | 阻斷服務 | 主 F1 掉包、後續分片先到時，對每片補送偽造分片覆蓋 | **A-4**：F1 前每序號保留 3 個候選，最先到者必定保留 | D4 | ❌ 合法分片被覆蓋，訊息作廢 | ✅ |
+| 1 | 偽造 | 無金鑰者以隨機 ECC 金鑰偽造 AMB-217 的 SRM | ECQV 重構 Q_U = e·P_U + Q_CA 後驗 ECDSA（[`parse.py`](../RSU/parse.py)） | F1 | 已防禦 | 已防禦 |
+| 2 | 竄改 | 簽章後修改 SRM 欄位（路口編號） | ECDSA 與 ML-DSA 簽章涵蓋 payload | T1 | 已防禦 | 已防禦 |
+| 3 | 竄改 | 翻轉 ECDSA 簽章位元 | ECDSA 驗簽 | T2 | 已防禦 | 已防禦 |
+| 4 | 竄改 | 竄改後續分片中的 ML-DSA 簽章 | F1 SHA-256 分片雜湊承諾 Early-Drop（[`main.py`](../RSU/main.py)） | T3 | 已防禦 | 已防禦 |
+| 5 | 竄改 | 置換 Full 封包的 PQC 公鑰並重算分片承諾 | H(pk_PQC) 綁入 ECQV 糾纏值 e，RSU 比對雜湊（[`parse.py`](../RSU/parse.py)） | T4 | 已防禦 | 已防禦 |
+| 6 | 竄改／嫁禍 | 轉送合法 F1，竄改 ML-DSA 簽章並**重算 F1 分片承諾** | **F-1**：ECC 簽章涵蓋 H(sig_PQC)；竄改落在 `PQC_SIG_HASH_MISMATCH`，只丟棄、不封鎖（[`parse.py`](../RSU/parse.py)） | T5 | 未防禦：合法車被封鎖 30 s | 已防禦 |
+| 7 | 竄改 | 對合法會話注入偽造 F2 | Early-Drop 雜湊承諾 | T6 | 已防禦 | 已防禦 |
+| 8 | 竄改 | 搶先送出被污染的 XOR 修復片 | 還原片比對 F1 承諾，污染片只淘汰不刪會話（[`main.py`](../RSU/main.py)） | T7 | 已防禦 | 已防禦 |
+| 9 | 竄改／快取污染 | 快取已暖時，轉送合法 SRM 與 ECC 簽章，換上攻擊者的 pqc_pub_hash、PQC 公鑰與 ML-DSA 簽章 | **F-7**：ECQV 快取鍵涵蓋 (ID, role, P_U, H(pk))（[`parse.py`](../RSU/parse.py)）；F-1、F-5 | T8 | 未防禦：快取被污染，合法車 Short 失效 | 已防禦 |
+| 10 | 冒充 | 已註冊車用自己的金鑰，宣稱 ID = AMB-217 | ECQV：Q_U 由宣稱的 ID 重構，金鑰不匹配 | I1 | 已防禦 | 已防禦 |
+| 11 | 冒充 | 已註冊車盜用 AMB-217 的 P_U 與公鑰雜湊 | ECQV 隱式憑證綁定 d_U ↔ (ID, role, P_U, H(pk)) | I2 | 已防禦 | 已防禦 |
+| 12 | 越權 | **已註冊的一般車**在 SRM 自稱 role = 救護車，或竄改封包的角色欄位 | **F-2**：角色綁入 ECQV 與 CA 憑證，RSU 要求緊急角色且與 SRM 一致（[`parse.py`](../RSU/parse.py)） | I3 | 未防禦：取得綠燈 | 已防禦 |
+| 13 | 冒充 | 向 CA 冒名申請 ID = AMB-217（或未登記 ID）的憑證 | **F-3**：CA 名冊 + HMAC 驗證註冊請求（[`enroll.py`](../CA/enroll.py)、[`listen.py`](../CA/listen.py)） | I4 | 未防禦：CA 發出第二張 AMB-217 憑證 | 已防禦 |
+| 14 | 嫁禍 | 大量送出宣稱 AMB-217 的無效 F1 | 認證前一律只丟棄、不封鎖 | I5 | 已防禦 | 已防禦 |
+| 15 | 重放 | 150 ms 後重放截獲的訊息 | `full_timestamp` 150 ms 時效（[`parse.py`](../RSU/parse.py)） | R1 | 已防禦 | 已防禦 |
+| 16 | 重放 | 150 ms 內、合法會話進行中，從其他位址重放 | 每車會話以 F1 時間戳去重（[`main.py`](../RSU/main.py)） | R2 | 已防禦 | 已防禦 |
+| 17 | 重放 | 150 ms 內、**合法會話完成後**從其他位址重放 | **F-4**：以 (obu_id, full_timestamp) 記錄已放行的 SRM（[`main.py`](../RSU/main.py)、[`main.py`](../RSU/main.py)） | R3 | 未防禦：重複放行 | 已防禦 |
+| 18 | 偽造下行 | 偽造 SSM（未簽章、或自簽 RSU 憑證）status = 6 迫使車輛退回 Full | **F-6**：OBU 驗證 CA 簽發的 RSU 憑證與 SSM 簽章（[`OBU/main.py`](../OBU/main.py)、[`pki.py`](../pki.py)） | S1 | 未防禦（程式碼審查） | 已防禦 |
+| 19 | 偽造下行 | RSU 2 的合法金鑰簽出宣稱路口 1 的 SSM（status = 4 + 預熱清單） | **F-6**：SSM 路口編號須等於憑證上的 RSU 編號 | S2 | 未防禦（程式碼審查） | 已防禦 |
+| 20 | 重放下行 | 重放 1 秒前截獲的合法 status = 6 SSM | **F-6**：OBU 拒絕超過 1 秒的 SSM | S3 | 未防禦（程式碼審查） | 已防禦 |
+| 21 | 量子 | 破解車輛 ECDSA，偽造 Full 封包 | Tier-2 ML-DSA-44 驗簽擋下綠燈；**仍可**偽造閃黃燈並誘發硬封鎖 | Q1 | 部分防禦 | 部分防禦（見 6.1） |
+| 22 | 量子 | 破解車輛 ECDSA，偽造 Short 封包 | ML-DSA 以快取中的公鑰驗證 | Q2 | 已防禦 | 已防禦 |
+| 23 | 量子 | 破解 **CA 的 ECC 根金鑰**，自行簽發綁定自己 ML-DSA 公鑰的 AMB-217 憑證 | **F-5**：Full 封包須附 CA ML-DSA-44 憑證（[`parse.py`](../RSU/parse.py)） | Q3 | 未防禦：兩層驗證皆通過 | 已防禦 |
+| 24 | 量子 | 只破解車輛 ECDSA（不需 CA 金鑰），快取已暖時以**自己的 ML-DSA 金鑰**送 Full 封包 | **F-7** 快取鍵 + **F-5** CA 後量子憑證 | Q4 | 未防禦：取得綠燈並污染快取 | 已防禦 |
+| 25 | 阻斷服務 | 大量封包、不完整分片耗盡記憶體 | F1 IP 限流 50 包/秒、每車 F1 限流 10 次/秒、暫存池上限 100、LRU 快取上限；量測見 `sim/results/4` | T6、I5、D2 | 部分防禦 | 部分防禦：冒用救護車 IP 送假 F1 仍可耗盡其 F1 額度（6.3） |
+| 26 | 金鑰保密 | 從通訊內容推得私鑰 | 協定只傳公鑰與簽章 | ProVerif | 已防禦 | 已防禦 |
+| 27 | 重放／轉送 | 150 ms 內把救護車發給路口 2 的合法 SRM 轉送給路口 1 | **F-8**：SRM 目標路口須等於收件 RSU（`parse.srm_targets_rsu`） | R4 | 未防禦：路口 1 放行 | 已防禦 |
+| 28 | 阻斷服務 | 先送一片宣稱較少分片數的偽造分片，再讓合法 F1 抵達 | **A-1**：分片數以通過認證的 F1 為準；`receive_data` 攔截單一封包例外 | D1 | 未防禦：RSU 程序 IndexError 停機 | 已防禦 |
+| 29 | 阻斷服務 | 合法 F1 之後，以偽造來源 IP 開 150 個假會話擠滿暫存池 | **A-2**：滿槽優先淘汰未認證會話 | D2 | 未防禦：救護車會話被淘汰 | 已防禦 |
+| 30 | 阻斷服務 | 冒用救護車 IP 狂送垃圾後續分片，耗盡其 IP 限流額度 | **A-3**：IP 限流只套用在 F1 | D3 | 未防禦：合法分片被限流丟棄 | 已防禦 |
+| 31 | 阻斷服務 | 主 F1 掉包、後續分片先到時，對每片補送偽造分片覆蓋 | **A-4**：F1 前每序號保留 3 個候選，最先到者必定保留 | D4 | 未防禦：合法分片被覆蓋，訊息作廢 | 已防禦 |
 
 ---
 
@@ -113,14 +113,14 @@ RSU 驗證順序（[`parse.py`](../RSU/parse.py)）：ECC 簽章與角色 → H(
 
 | 性質 | 古典・修正前 | 古典・修正後 | 量子・修正前 | 量子・修正後 |
 |---|---|---|---|---|
-| 綠燈認證性（RSU 對 idA 放行 ⇒ idA 確實送出該 SRM） | ❌ false | ✅ true | ❌ false | ✅ true |
-| 閃黃燈認證性 | ❌ false | ✅ true | ❌ false | ❌ false（本質限制） |
-| 注入式認證（每則 SRM 至多放行一次） | ❌ false | ❌ false（見下） | — | — |
-| 攻擊者無法讓合法車被封鎖 | ❌ false | ✅ true | ❌ false | ❌ false（殘餘風險 6.1） |
-| 只有 CA 註冊的緊急車能觸發綠燈 | ❌ false | ✅ true | ❌ false | ✅ true |
-| OBU 接受的 SSM 必為 RSU 所送 | ❌ false | ✅ true | ❌ false | ❌ false（殘餘風險 6.2） |
-| 車輛 ML-DSA 私鑰保密 | ✅ true | ✅ true | ✅ true | ✅ true |
-| CA 私鑰保密 | ✅ true（ECC） | ✅ true（ECC） | （假設已破解） | ✅ true（ML-DSA） |
+| 綠燈認證性（RSU 對 idA 放行 ⇒ idA 確實送出該 SRM） | false | true | false | true |
+| 閃黃燈認證性 | false | true | false | false（本質限制） |
+| 注入式認證（每則 SRM 至多放行一次） | false | false（見下） | — | — |
+| 攻擊者無法讓合法車被封鎖 | false | true | false | false（殘餘風險 6.1） |
+| 只有 CA 註冊的緊急車能觸發綠燈 | false | true | false | true |
+| OBU 接受的 SSM 必為 RSU 所送 | false | true | false | false（殘餘風險 6.2） |
+| 車輛 ML-DSA 私鑰保密 | true | true | true | true |
+| CA 私鑰保密 | true（ECC） | true（ECC） | （假設已破解） | true（ML-DSA） |
 
 **模型抽象**：分片、XOR / DUP、雜湊承諾視為傳輸細節，封包以單一訊息表示；150 ms 時效以 fresh nonce 表示。
 
@@ -137,13 +137,13 @@ RSU 驗證順序（[`parse.py`](../RSU/parse.py)）：ECC 簽章與角色 → H(
 
 | 編號 | 嚴重度 | 問題 | 修正（已實作） | 驗證 |
 |---|---|---|---|---|
-| **F-5** | 高 | 量子攻擊者破解 CA ECC 根金鑰後，可冒充任何車輛通過兩層驗證。混合設計的後量子層，信任錨卻是 ECC。commit `75f87c3` 為了省 2.4 KB 移除了原有的 CA ML-DSA 簽章 | CA 以 ML-DSA-44 根金鑰簽署 `(ID ‖ role ‖ P_U ‖ H(pk_PQC))`，Full 封包夾帶，RSU 驗證後才寫入快取；Short 沿用快取（[`CA/enroll.py`](../CA/enroll.py)、[`parse.py:379`](../RSU/parse.py#L379)） | Q3、Q4；ProVerif 量子・修正後 |
-| **F-1** | 高 | ECC 簽章不涵蓋 PQC 簽章，中間人可讓合法救護車被硬封鎖 30 秒（不需量子） | ECC 簽署 `payload ‖ H(sig_PQC)`，H(sig_PQC) 以 32 B 放在 F1；RSU 先比對雜湊，不符只丟棄（[`encode_packet.py`](../OBU/encode_packet.py)、[`parse.py:352`](../RSU/parse.py#L352)） | T5；ProVerif 古典・修正後 |
-| **F-7** | 高 | RSU 的 ECQV 公鑰快取以 (ID, P_U) 為鍵，不含 pqc_pub_hash：快取命中時，宣稱不同 PQC 公鑰的封包仍用舊 Q_U 驗 ECC。中間人可污染 PQC 公鑰快取；量子攻擊者只需破解車輛自己的 ECDSA 就能取得綠燈 | 快取鍵改為 (ID, role, P_U, H(pk_PQC))；Short 模式另檢查快取公鑰的雜湊等於封包的 pqc_pub_hash（[`parse.py:74`](../RSU/parse.py#L74)、[`parse.py:362`](../RSU/parse.py#L362)） | T8、Q4（修正時新發現） |
-| **F-2** | 高 | 憑證不含角色，任何已註冊車輛都能自稱救護車取得綠燈 | 角色由 CA 名冊決定，綁入 ECQV 糾纏值 e 與 CA 後量子憑證；RSU 要求角色 ∈ {6, 12, 13, 14} 且等於 SRM 宣稱的 role（[`parse.py:196`](../RSU/parse.py#L196)） | I3；ProVerif 古典・修正後 |
-| **F-3** | 高 | CA 註冊不驗證申請者，可冒名註冊任何 ID | 車輛須登記於 CA 名冊（`CA/registry.json`），註冊請求附 HMAC-SHA256(註冊金鑰, ID ‖ R_U ‖ pk_PQC)（[`CA/registry.py`](../CA/registry.py)、[`enroll.py:14`](../CA/enroll.py#L14)） | I4；ProVerif 古典・修正後 |
-| **F-6** | 中 | 下行 SSM 未簽章：可偽造 status = 6 迫使車輛退回 Full，或偽造預熱清單讓車輛在下游誤用 Short | 每個 RSU 持有 CA 簽發的 ECDSA 金鑰，SSM 夾帶 RSU 憑證與簽章；OBU 驗證憑證、簽章、路口編號與 1 秒時效（[`pki.py`](../pki.py)、[`main.py:243`](../RSU/main.py#L243)、[`OBU/main.py:40`](../OBU/main.py#L40)） | S1 ~ S3；ProVerif 古典・修正後 |
-| **F-4** | 低 | 150 ms 內換來源位址重放，已完成的請求會被重複放行 | 以 `(obu_id, full_timestamp)` 記錄 2 秒內已放行的 SRM，F1 與重組完成時都檢查（[`main.py:282`](../RSU/main.py#L282)） | R3 |
+| **F-5** | 高 | 量子攻擊者破解 CA ECC 根金鑰後，可冒充任何車輛通過兩層驗證。混合設計的後量子層，信任錨卻是 ECC。commit `75f87c3` 為了省 2.4 KB 移除了原有的 CA ML-DSA 簽章 | CA 以 ML-DSA-44 根金鑰簽署 `(ID ‖ role ‖ P_U ‖ H(pk_PQC))`，Full 封包夾帶，RSU 驗證後才寫入快取；Short 沿用快取（[`CA/enroll.py`](../CA/enroll.py)、[`parse.py`](../RSU/parse.py)） | Q3、Q4；ProVerif 量子・修正後 |
+| **F-1** | 高 | ECC 簽章不涵蓋 PQC 簽章，中間人可讓合法救護車被硬封鎖 30 秒（不需量子） | ECC 簽署 `payload ‖ H(sig_PQC)`，H(sig_PQC) 以 32 B 放在 F1；RSU 先比對雜湊，不符只丟棄（[`encode_packet.py`](../OBU/encode_packet.py)、[`parse.py`](../RSU/parse.py)） | T5；ProVerif 古典・修正後 |
+| **F-7** | 高 | RSU 的 ECQV 公鑰快取以 (ID, P_U) 為鍵，不含 pqc_pub_hash：快取命中時，宣稱不同 PQC 公鑰的封包仍用舊 Q_U 驗 ECC。中間人可污染 PQC 公鑰快取；量子攻擊者只需破解車輛自己的 ECDSA 就能取得綠燈 | 快取鍵改為 (ID, role, P_U, H(pk_PQC))；Short 模式另檢查快取公鑰的雜湊等於封包的 pqc_pub_hash（[`parse.py`](../RSU/parse.py)、[`parse.py`](../RSU/parse.py)） | T8、Q4（修正時新發現） |
+| **F-2** | 高 | 憑證不含角色，任何已註冊車輛都能自稱救護車取得綠燈 | 角色由 CA 名冊決定，綁入 ECQV 糾纏值 e 與 CA 後量子憑證；RSU 要求角色 ∈ {6, 12, 13, 14} 且等於 SRM 宣稱的 role（[`parse.py`](../RSU/parse.py)） | I3；ProVerif 古典・修正後 |
+| **F-3** | 高 | CA 註冊不驗證申請者，可冒名註冊任何 ID | 車輛須登記於 CA 名冊（`CA/registry.json`），註冊請求附 HMAC-SHA256(註冊金鑰, ID ‖ R_U ‖ pk_PQC)（[`CA/registry.py`](../CA/registry.py)、[`enroll.py`](../CA/enroll.py)） | I4；ProVerif 古典・修正後 |
+| **F-6** | 中 | 下行 SSM 未簽章：可偽造 status = 6 迫使車輛退回 Full，或偽造預熱清單讓車輛在下游誤用 Short | 每個 RSU 持有 CA 簽發的 ECDSA 金鑰，SSM 夾帶 RSU 憑證與簽章；OBU 驗證憑證、簽章、路口編號與 1 秒時效（[`pki.py`](../pki.py)、[`main.py`](../RSU/main.py)、[`OBU/main.py`](../OBU/main.py)） | S1 ~ S3；ProVerif 古典・修正後 |
+| **F-4** | 低 | 150 ms 內換來源位址重放，已完成的請求會被重複放行 | 以 `(obu_id, full_timestamp)` 記錄 2 秒內已放行的 SRM，F1 與重組完成時都檢查（[`main.py`](../RSU/main.py)） | R3 |
 
 **附帶修正**：`OBU.setup` 原本在 CA 核發前就把新的 ML-DSA 金鑰寫入磁碟；註冊失敗時會留下與舊憑證不符的金鑰，之後每個 Full 封包都 `FULL_SIG_FAIL` 而被硬封鎖。改為核發成功後才寫入。
 

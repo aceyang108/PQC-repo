@@ -1,6 +1,6 @@
 # PQC-repo：基於 UDP 協定之混合式後量子簽章緊急車輛優先通行認證系統
 
-國科會大專學生研究計畫（115-2813-C-110-120-E）的實作。系統包含 CA、RSU、OBU 三端，以 ECQV 隱式憑證搭配 ML-DSA-44 混合式簽章，驗證緊急車輛的優先通行請求。
+本研究計畫的實作。系統包含 CA、RSU、OBU 三端，以 ECQV 隱式憑證搭配 ML-DSA-44 混合式簽章，驗證緊急車輛的優先通行請求。
 
 > 本 repo Fork 自 [MikanLord173/PQC-repo](https://github.com/MikanLord173/PQC-repo)，最新進度（含模擬）請見原始 repo 的 `sim` 分支。
 

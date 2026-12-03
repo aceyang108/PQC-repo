@@ -11,49 +11,76 @@
 | 楊文博（@aceyang108） | **架構與機制設計**：提出 VEGA-PQA 系統架構，設計 ECQV 隱式憑證與 ML-DSA-44 混合式簽章糾纏機制<br>**資安與防護邏輯**：規劃應用層分片、首片雜湊承諾（Early-Drop）與 XOR 修復，執行 ProVerif 形式化驗證及 33 項攻擊模擬<br>**文件**：國科會計畫申請書撰寫、數學推導與數據解讀 |
 | 鄭凱譯（@MikanLord173） | **模擬平台**：建立 IEEE 802.11p 通道模型與蒙地卡羅實驗環境（`sim/`）<br>**效能評測**：實驗一至六的效能基準、端對端延遲、抗 DoS 攻擊與綠波廊道評測<br>**場景與程式**：SUMO 車聯網場景模擬，協同開發 UDP 封包收發與重組緩衝區 |
 
-# 執行
-終端機路徑請設在 PQC-repo。<br>
-若要執行 OBU/main.py，請輸入：<br>
-```python -m OBU.main```<br>
-以此類推。<br>
+---
 
-# 流程
-
-## 初始化階段
-1. 在專案根目錄 (PQC-repo/) 建立名為 ".env" 的檔案
-2. 在 .env 設定參數：CA_IP, CA_PORT, RSU_IP, RSU_PORT
-3. CA端執行CA.gen_keys，產生金鑰對
-4. CA端執行 CA.listen，監聽來自 OBU 與 RSU 的請求。
-5. RSU端設定好CA_IP後執行 RSU.setup，請求CA公鑰。
-6. OBU端設定好CA_IP後執行 OBU.setup，命令列參數必須輸入車輛ID，請求憑證並產生金鑰對。
-
-### .env 檔範例：
-```
-CA_IP = "127.0.0.1"
-CA_PORT = 57217
-RSU_IP = "192.168.1.174" 
-RSU_PORT = 5005
+# 執行說明
+終端機路徑請設在專案根目錄。<br>
+若要執行模組，請使用 `python3 -m <模組名稱>`，例如：
+```bash
+python3 -m OBU.main
 ```
 
-## OBU端執行階段
-1. 執行 OBU.main，命令列參數輸入車輛ID(必填)及發送頻率(可選，預設5秒)，向 RSU 持續發送封包。
-2. 輸入 Ctrl+C 可終止程式。
+---
 
-## RSU端
-1. 執行 RSU.setup，將CA的兩種公鑰放入 RSU/keys。
-2. 設定 RSU.main 中的 RSU_IP, RSU_PORT。
-3. 執行 RSU.main，接收封包切片。
-4. 輸入 Ctrl+C 可終止程式。
+# 執行流程
 
-# 注意事項
-* OBU.signature 目前沒用到，請無視。
+## 1. 環境設定
+在專案根目錄建立 `.env` 檔案（若無則使用預設值）：
+```env
+CA_IP="127.0.0.1"
+CA_PORT=57217
+RSU_IP="127.0.0.1"
+RSU_PORT=5005
+```
 
-# 短期目標
-* 讓CA產生OBU憑證的過程能夠遠端完成，不必綁在同一裝置。
-    * CA可以安放在RSU端，或是其他第三方裝置。<br>
-    * 已完成，待測試<br>
+## 2. CA 伺服器端
+1. 產生 CA 根金鑰對（放入 `CA/keys/`）：
+   ```bash
+   python3 -m CA.gen_keys
+   ```
+2. 啟動 CA 伺服器監聽：
+   ```bash
+   python3 -m CA.listen
+   ```
 
-* OBU連線到一RSU時，記錄其IP, PORT。並且RSU端會將該OBU的公鑰存在本機。(完成)<br>
-若OBU向已記錄的RSU發送封包，省略自己的公鑰，並將OBU公鑰長度的欄位都設為0。(完成)<br>
-當RSU發現該欄位皆為0，便會嘗試讀取存在本機的OBU公鑰。(完成)<br>
-每當OBU執行OBU.setup產生新金鑰時，清除RSU的記錄。(未完成，但已有覆蓋功能)<br>
+## 3. RSU 路側單元端
+1. 向 CA 索取並配置根公鑰（自動存入 `RSU/keys/`）：
+   ```bash
+   python3 -m RSU.setup
+   ```
+2. 啟動 RSU 接收端（監聽 5005 埠）：
+   ```bash
+   python3 -m RSU.main
+   ```
+3. 按 `Ctrl+C` 可終止程式。
+
+## 4. OBU 緊急車輛端
+1. 向 CA 請求憑證並初始化金鑰（命令列參數指定車輛 ID，預設 `AMB-217`）：
+   ```bash
+   python3 -m OBU.setup AMB-217
+   ```
+2. 向 RSU 持續發送優先通行封包（指定車輛 ID 與發送頻率，例如每 3 秒發送一次）：
+   ```bash
+   python3 -m OBU.main AMB-217 3
+   ```
+   可選參數：
+   - `--mode none | dup | xor`：分片冗餘模式（預設 `dup`）
+   - `--intersection <編號>`：目標路口編號（預設 `1`）
+
+   例如：`python3 -m OBU.main AMB-217 3 --mode xor --intersection 1`
+3. 按 `Ctrl+C` 可終止程式。
+
+---
+
+# 系統特色與進度
+
+### 已完成項目
+- [x] CA 與各節點間之金鑰初始化與憑證發放機制
+- [x] 輕量化身分驗證與雙簽章機制
+- [x] 兩段式號誌通行預熱與放行機制
+- [x] 分片傳輸與抗丟包自癒機制
+- [x] 快取機制與安全防護
+- [x] 通訊協定標準化封裝
+
+### 進行中 / 下一步目標
+- [ ] 模擬環境搭建與效能測試評估

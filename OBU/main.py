@@ -2,6 +2,7 @@ import socket, time, json, os, argparse
 from OBU.encode_packet import gen_packet
 from OBU.fragment import send_fragment
 from OBU.gen_payload import format_temporary_id
+import pki
 
 # 配置參數
 OBU_ID = "AMB-217"  # 車輛 ID，最多8字元
@@ -18,11 +19,14 @@ def get_next_id():
     current_msg_id = (current_msg_id + 1) % 65536
     return current_msg_id
 
+KNOWN_RSU_TTL = 60.0   # 已放行路口的白名單有效期 (秒)；預熱路口改用 SSM 夾帶的 prewarm_ttl_s
+
 def check_intersection(intersection_id):
+    """saved_intersections[路口] = 白名單到期時間 (Unix 秒)。
+    【修正】原本記錄加入時間並固定 60 秒到期，與 RSU 預熱快取 TTL 不一致：RSU 先過期時 Short 封包會被回 status=6。"""
     inter_key = str(intersection_id)
     if inter_key in saved_intersections:
-        # 快取有效期為 60 秒 (符合緊急車輛通過下游綠波路廊之時間跨度)
-        if time.time() - saved_intersections[inter_key] < 60.0:
+        if time.time() < saved_intersections[inter_key]:
             return True
         else:
             del saved_intersections[inter_key]
@@ -32,6 +36,23 @@ def check_intersection(intersection_id):
 check_RSU = check_intersection
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+SSM_MAX_AGE = 1.0   # 秒；拒絕過舊的 SSM (防止重放先前截獲的 status=6)
+_ca_ecc_vk = None
+
+def ssm_trusted(ssm):
+    """
+    【安全修正 F-6】只接受由 CA 核發憑證之 RSU 簽署、且夠新的 SSM。
+    原本任何人都能偽造 status=6 迫使車輛退回 Full，或偽造 status=4 + prewarmed_rsus 讓車輛在下游誤用 Short。
+    """
+    global _ca_ecc_vk
+    if _ca_ecc_vk is None:
+        from ecdsa import VerifyingKey
+        with open("OBU/keys/ca_ecc_pub.key", "rb") as f:
+            _ca_ecc_vk = VerifyingKey.from_der(f.read())
+    if abs(time.time() - ssm.get("full_timestamp", 0)) > SSM_MAX_AGE:
+        return False
+    return pki.verify_ssm(ssm, _ca_ecc_vk)
 
 def send_heartbeat(obu_id, frequency, target_intersection=1, mode="dup"):
     """
@@ -61,7 +82,9 @@ def send_heartbeat(obu_id, frequency, target_intersection=1, mode="dup"):
             try:
                 ack_data, _ = sock.recvfrom(2048)
                 ack_json = json.loads(ack_data.decode('utf-8'))
-                if ack_json.get("msgID") == 30: # SSM (Signal Status Message)
+                if ack_json.get("msgID") == 30 and not ssm_trusted(ack_json):
+                    print("[安全防護] 收到未通過 RSU 簽章驗證或已過期的 SSM，忽略\n")
+                elif ack_json.get("msgID") == 30: # SSM (Signal Status Message)
                     for status_entry in ack_json.get("status", []):
                         ack_inter_id = status_entry.get("id", {}).get("id")
                         status_list = status_entry.get("sigStatus", [])
@@ -72,12 +95,13 @@ def send_heartbeat(obu_id, frequency, target_intersection=1, mode="dup"):
                                 if st == 4: # 4 = granted
                                     if not is_known:
                                         print(f"【收到路口 {ack_inter_id} 之 SSM 綠燈核准回條】首次建聯放行！切換為 Short 模式。\n")
-                                    saved_intersections[str(ack_inter_id)] = time.time()
+                                    saved_intersections[str(ack_inter_id)] = time.time() + KNOWN_RSU_TTL
 
                                     # ─── 有線骨幹預熱授權清單批次更新 (免冷啟動) ───
                                     prewarmed = ack_json.get("prewarmed_rsus", [])
-                                    for next_rsu in prewarmed:
-                                        saved_intersections[str(next_rsu)] = time.time()
+                                    ttls = ack_json.get("prewarm_ttl_s") or [KNOWN_RSU_TTL] * len(prewarmed)
+                                    for next_rsu, ttl in zip(prewarmed, ttls):
+                                        saved_intersections[str(next_rsu)] = time.time() + float(ttl)
                                         print(f"  [有線預熱授權] 下游路口 {next_rsu} 已同步金鑰，一併納入白名單！")
                                     break
                                 elif st in (5, 6): # 5=rejected, 6=need_cert (Fallback)

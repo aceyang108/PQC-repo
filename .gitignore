@@ -7,6 +7,8 @@ CA/cert/
 OBU/cert/
 
 *.json
+sim/results/
+security/results/
 *.jsonl
 OBU/json/
 rsu_traffic.jsonl
